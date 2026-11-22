@@ -145,10 +145,26 @@ PromptCache(
 
 cache.get_or_call(prompt: str, call_fn: Callable[[], str]) -> str
 cache.get(prompt: str) -> str | None
+cache.has(prompt: str) -> bool
 cache.set(prompt: str, response: str) -> None
 cache.invalidate(prompt: str) -> bool
 cache.clear() -> None
 cache.stats() -> dict
+```
+
+### Caching a `None` response
+
+An LLM call that returns nothing is a normal outcome — a provider 404, an empty
+rate-limited body, a filtered response. `get_or_call` caches it like any other
+answer: the factory runs once and is not re-invoked on later calls.
+
+`get()` returns `None` both for "absent" and for "cached as `None`", so use
+`has()` when the difference matters:
+
+```python
+cache.get_or_call("classify:42", call_fn=maybe_classify)  # may cache None
+cache.has("classify:42")    # True  — an answer is cached (it happens to be None)
+cache.has("classify:99")    # False — nothing cached yet
 ```
 
 ## When to Use Semantic vs Exact Matching
