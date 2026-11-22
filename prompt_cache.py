@@ -25,7 +25,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = ["PromptCache", "cosine_similarity"]
 
 
@@ -48,6 +48,18 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 
 def _hash_prompt(prompt: str) -> str:
     return hashlib.sha256(prompt.encode()).hexdigest()
+
+
+class _Missing:
+    """A sentinel distinguishing "no entry" from "an entry whose value is None"."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return "<missing>"
+
+
+_MISSING = _Missing()
 
 
 # ----------------------------------------------------------------------
@@ -130,21 +142,33 @@ class PromptCache:
         Returns:
             The response string (from cache or call_fn).
         """
-        cached = self._get(prompt)
-        if cached is not None:
+        # _MISSING, not None: a cached None is a hit. An LLM call that returns
+        # nothing (a 404, an empty rate-limited body, a filtered response) is a
+        # normal outcome and the expensive one to repeat.
+        cached = self._get(prompt, _MISSING)
+        if cached is not _MISSING:
             return cached
 
         # Cache miss — call the LLM
         response = call_fn()
 
-        # Estimate tokens (rough: ~4 chars per token)
-        token_estimate = max(1, len(response) // 4)
+        # Estimate tokens (rough: ~4 chars per token). A non-text response has
+        # no token count; estimate 0 rather than raising on len(None).
+        token_estimate = max(1, len(response) // 4) if isinstance(response, str) else 0
         self._set(prompt, response, token_estimate=token_estimate)
         return response
 
     def get(self, prompt: str) -> str | None:
         """Return cached response or None."""
         return self._get(prompt)
+
+    def has(self, prompt: str) -> bool:
+        """True when a response is cached for this prompt, even a ``None`` one.
+
+        ``get`` returns ``None`` both for "absent" and for "cached as None";
+        this is how you tell them apart.
+        """
+        return self._get(prompt, _MISSING) is not _MISSING
 
     def set(self, prompt: str, response: str, token_estimate: int = 0) -> None:
         """Manually set a cache entry."""
@@ -184,8 +208,12 @@ class PromptCache:
 
     # ── Internal ───────────────────────────────────────────────────────
 
-    def _get(self, prompt: str) -> str | None:
-        """Find and return cached response, or None."""
+    def _get(self, prompt: str, default: Any = None) -> Any:
+        """Find and return the cached response, or ``default`` on a miss.
+
+        ``default`` exists so callers can pass ``_MISSING`` and tell a cached
+        ``None`` from an absent entry.
+        """
         prompt_hash = _hash_prompt(prompt)
 
         with self._lock:
@@ -224,7 +252,7 @@ class PromptCache:
                     return best_entry.response
 
             self._stats_misses += 1
-            return None
+            return default
 
     def _set(self, prompt: str, response: str, token_estimate: int = 0) -> None:
         """Store a response in the cache."""
